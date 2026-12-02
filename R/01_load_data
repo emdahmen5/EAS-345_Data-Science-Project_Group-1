@@ -1,65 +1,62 @@
 # ==========================================
 # Project: NYS Real Estate Affordability Analysis
-# Script: 01_load_data.R
-# Purpose: Task 1 (Data Acquisition) & Initial Task 2 (Quality Control)
+# Script: load_housing_data.R
+# Purpose: Load raw housing workbook and check core fields
 # ==========================================
 
-library(readr)
+library(readxl)
 library(dplyr)
 
-# 1. Define paths to raw data files
-raw_sales_path <- file.path("data", "raw", "properties.csv") # Update filename if different
+raw_housing_path <- file.path("data", "raw", "combined_housing_data.xlsx")
 
-# 2. Load raw data and verify structure
-load_raw_housing_data <- function(filepath) {
+load_housing_data <- function(filepath) {
   if (!file.exists(filepath)) {
     stop(paste(
-      "Raw dataset not found at:", filepath,
-      "\nPlease ensure your CSV file is placed in data/raw/"
+      "Dataset not found at:", filepath,
+      "\nUpload the file to data/raw/ first."
     ))
   }
 
-  # Read raw CSV export (keep zip as character to preserve leading zeros)
-  df <- read_csv(
+  housing_df <- read_excel(
     filepath,
-    col_types = cols(
-      County         = col_character(),
-      state          = col_character(),
-      zip            = col_character(),
-      property_type  = col_character(),
-      beds           = col_double(),
-      baths          = col_double(),
-      sqft           = col_double(),
-      status         = col_character(),
-      list_price     = col_double(),
-      last_sold_date = col_date(format = "%Y-%m-%d")
-    ),
-    show_col_types = FALSE
+    sheet = 1,
+    col_types = c(
+      "text",    # County
+      "text",    # state
+      "text",    # zip
+      "text",    # property_type
+      "numeric", # beds
+      "numeric", # baths
+      "numeric", # sqft
+      "text",    # status
+      "numeric", # list_price
+      "date"     # last_sold_date
+    )
   )
 
-  # Standardize column names to lowercase and trim extra whitespace
-  names(df) <- tolower(trimws(names(df)))
+  names(housing_df) <- tolower(trimws(names(housing_df)))
 
-  # Verify core columns present in the current dataset
-  required_cols <- c(
-    "county", "state", "zip", "property_type",
+  housing_df <- housing_df %>%
+    rename(zip_code = zip)
+
+  expected_cols <- c(
+    "county", "state", "zip_code", "property_type",
     "beds", "baths", "sqft", "status",
     "list_price", "last_sold_date"
   )
 
-  missing_cols <- setdiff(required_cols, names(df))
+  missing_cols <- setdiff(expected_cols, names(housing_df))
   if (length(missing_cols) > 0) {
     warning(paste(
-      "Note: The following expected columns are missing:",
+      "Missing expected columns:",
       paste(missing_cols, collapse = ", ")
     ))
   }
 
-  message(paste("Successfully loaded", nrow(df), "raw records across New York State."))
-  return(df)
+  message(paste("Loaded", nrow(housing_df), "housing records."))
+  return(housing_df)
 }
 
-# --- Execution ---
-# Uncomment below once your raw dataset is added to data/raw/
-# raw_housing_data <- load_raw_housing_data(raw_sales_path)
-# glimpse(raw_housing_data)
+# --- Run ---
+# housing_data <- load_housing_data(raw_housing_path)
+# glimpse(housing_data)
