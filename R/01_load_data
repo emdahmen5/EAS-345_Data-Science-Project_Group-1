@@ -8,31 +8,54 @@ library(readr)
 library(dplyr)
 
 # 1. Define paths to raw data files
-raw_sales_path <- file.path("data", "raw", "nys_housing_sales.csv")
+raw_sales_path <- file.path("data", "raw", "properties.csv") # Update filename if different
 
 # 2. Load raw data and verify structure
 load_raw_housing_data <- function(filepath) {
   if (!file.exists(filepath)) {
-    stop(paste("Raw dataset not found at:", filepath, 
-               "\nPlease ensure your CSV file is placed in data/raw/"))
+    stop(paste(
+      "Raw dataset not found at:", filepath,
+      "\nPlease ensure your CSV file is placed in data/raw/"
+    ))
   }
-  
-  # Read raw CSV export
-  df <- read_csv(filepath, show_col_types = FALSE)
-  
+
+  # Read raw CSV export (keep zip as character to preserve leading zeros)
+  df <- read_csv(
+    filepath,
+    col_types = cols(
+      County         = col_character(),
+      state          = col_character(),
+      zip            = col_character(),
+      property_type  = col_character(),
+      beds           = col_double(),
+      baths          = col_double(),
+      sqft           = col_double(),
+      status         = col_character(),
+      list_price     = col_double(),
+      last_sold_date = col_date(format = "%Y-%m-%d")
+    ),
+    show_col_types = FALSE
+  )
+
   # Standardize column names to lowercase and trim extra whitespace
   names(df) <- tolower(trimws(names(df)))
-  
-  # Verify core columns outlined in Task 1 of the project proposal
-  required_cols <- c("city", "sale_price", "beds", "baths", "square_footage", 
-                     "property_type", "monthly_maintenance", "property_tax")
-  
+
+  # Verify core columns present in the current dataset
+  required_cols <- c(
+    "county", "state", "zip", "property_type",
+    "beds", "baths", "sqft", "status",
+    "list_price", "last_sold_date"
+  )
+
   missing_cols <- setdiff(required_cols, names(df))
   if (length(missing_cols) > 0) {
-    warning(paste("Note: The following expected columns are missing:", paste(missing_cols, collapse = ", ")))
+    warning(paste(
+      "Note: The following expected columns are missing:",
+      paste(missing_cols, collapse = ", ")
+    ))
   }
-  
-  message(paste("Successfully loaded", nrow(df), "raw records across New York State cities."))
+
+  message(paste("Successfully loaded", nrow(df), "raw records across New York State."))
   return(df)
 }
 
