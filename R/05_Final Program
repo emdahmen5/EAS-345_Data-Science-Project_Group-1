@@ -1,0 +1,104 @@
+library(dplyr)
+library(stringr)
+
+calc_monthly_payment <- function(
+  price,
+  down_payment,
+  est_monthly_tax,
+  est_monthly_hoa,
+  annual_rate = 0.06,
+  loan_years  = 30,
+  monthly_ins = 125,
+  pmi_rate    = 0.005
+) {
+  loan_principal <- pmax(price - down_payment, 0)
+  r <- annual_rate / 12
+  n <- loan_years * 12
+
+  pi_monthly <- if (r == 0) {
+    loan_principal / n
+  } else {
+    loan_principal * (r * (1 + r)^n) / ((1 + r)^n - 1)
+  }
+
+  ltv <- ifelse(price > 0, loan_principal / price, 0)
+  pmi_monthly <- ifelse(ltv > 0.80, (loan_principal * pmi_rate) / 12, 0)
+
+  round(pi_monthly + est_monthly_tax + est_monthly_hoa + monthly_ins + pmi_monthly, 2)
+}
+
+prompt_numeric <- function(prompt_text, allow_zero = FALSE) {
+  repeat {
+    raw_val <- readline(prompt = prompt_text)
+    clean_val <- suppressWarnings(as.numeric(gsub("[$,\\s]", "", raw_val)))
+    if (!is.na(clean_val) && is.finite(clean_val) && (if (allow_zero) clean_val >= 0 else clean_val > 0)) {
+      return(clean_val)
+    }
+    cat("Invalid input. Please enter a valid dollar amount (e.g., 120000).\n")
+  }
+}
+
+run_interactive_housing_model <- function(
+  data = df,
+  target_counties = c("Erie", "Albany", "New York"),
+  display_labels  = c("Erie" = "Buffalo", "Albany" = "Albany", "New York" = "Manhattan"),
+  annual_rate = 0.06,
+  loan_years  = 30,
+  monthly_ins = 125,
+  pmi_rate    = 0.005
+) {
+  down_payment       <- prompt_numeric("Enter Down Payment ($): ", allow_zero = TRUE)
+  max_monthly_budget <- prompt_numeric("Enter Maximum Monthly Budget ($): ", allow_zero = FALSE)
+
+  matched_rows <- data |>
+    filter(county %in% target_counties) |>
+    mutate(
+      est_monthly_total = calc_monthly_payment(
+        price           = last_sold_price,
+        down_payment    = down_payment,
+        est_monthly_tax = est_monthly_tax,
+        est_monthly_hoa = est_monthly_hoa,
+        annual_rate     = annual_rate,
+        loan_years      = loan_years,
+        monthly_ins     = monthly_ins,
+        pmi_rate        = pmi_rate
+      )
+    ) |>
+    filter(est_monthly_total <= max_monthly_budget) |>
+    arrange(county, desc(last_sold_price)) |>
+    transmute(
+      county,
+      COUNTY = recode(county, !!!display_labels),
+      PRICE  = paste0(round(last_sold_price / 1000), "k"),
+      SIZE   = paste0(round(sqft), " sq ft"),
+      BEDS   = ifelse(is.na(beds), "-", as.character(beds)),
+      BATHS  = ifelse(is.na(baths), "-", as.character(baths)),
+      TYPE   = coalesce(as.character(property_type), "-")
+    )
+
+  missing_counties <- setdiff(target_counties, unique(matched_rows$county))
+  fallback_rows <- tibble::tibble(
+    county = missing_counties,
+    COUNTY = recode(missing_counties, !!!display_labels),
+    PRICE  = "Not possible at given budget",
+    SIZE   = "-",
+    BEDS   = "-",
+    BATHS  = "-",
+    TYPE   = "-"
+  )
+
+  result_table <- bind_rows(matched_rows, fallback_rows) |>
+    mutate(county = factor(county, levels = target_counties)) |>
+    arrange(county) |>
+    select(COUNTY, PRICE, SIZE, BEDS, BATHS, TYPE)
+
+  cat("\nInput:\n")
+  cat("Down Payment: $", format(down_payment, big.mark = ","), "\n", sep = "")
+  cat("Maximum Monthly Budget: $", format(max_monthly_budget, big.mark = ","), "\n\n", sep = "")
+  cat("Output (", nrow(result_table), " rows):\n", sep = "")
+  print(as.data.frame(result_table), row.names = FALSE, right = FALSE)
+
+  invisible(result_table)
+}
+
+run_interactive_housing_model(df)
