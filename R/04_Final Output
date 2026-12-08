@@ -1,0 +1,306 @@
+library(readr)
+library(dplyr)
+library(purrr)
+library(lubridate)
+library(stringr)
+library(zipcodeR)
+
+# ------------------------------------------------------------------------------
+# 1. SELF-CLEANING PIPELINE (RAW CSVs -> FIXED COUNTY TAX/HOA -> SAVED .RDS)
+# ------------------------------------------------------------------------------
+csv_dir <- "C:\\Users\\emdah\\OneDrive\\Documents\\Class\\EAS 345 Intro to Data Science\\Housing Project\\CSV Files"
+
+file_paths <- list.files(
+  path = csv_dir,
+  pattern = "\\.csv$",
+  full.names = TRUE,
+  ignore.case = TRUE
+)
+
+stopifnot("No CSV files found in csv_dir" = length(file_paths) > 0)
+
+known_col_types <- cols(
+  id              = col_character(),
+  street          = col_character(),
+  unit            = col_character(),
+  city            = col_character(),
+  state           = col_character(),
+  zip             = col_character(),
+  lat             = col_double(),
+  lng             = col_double(),
+  property_type   = col_character(),
+  beds            = col_double(),
+  baths           = col_double(),
+  sqft            = col_double(),
+  lot_sqft        = col_double(),
+  year_built      = col_integer(),
+  status          = col_character(),
+  list_price      = col_double(),
+  last_sold_price = col_double(),
+  last_sold_date  = col_character(),
+  heating_type    = col_character(),
+  central_air     = col_character(),
+  hoa_fee         = col_double(),
+  pool            = col_character(),
+  garage          = col_character(),
+  waterfront      = col_character(),
+  fireplace       = col_double(),
+  basement        = col_double(),
+  listing_type    = col_character(),
+  parcel_apn      = col_character(),
+  county_fips     = col_character(),
+  source_count    = col_integer(),
+  .default        = col_guess()
+)
+
+clean_one_csv <- function(path) {
+  read_csv(
+    path,
+    col_types = known_col_types,
+    na = c("", "NA", "N/A", "null", "NULL"),
+    show_col_types = FALSE
+  ) |>
+    mutate(across(where(is.character), ~ na_if(trimws(.x), ""))) |>
+    filter(!if_all(everything(), is.na)) |>
+    select(
+      -any_of(c("id", "street", "unit", "state", "city", "lat", "lng", "year_built", "status")),
+      -any_of("heating_type"):last_col()
+    ) |>
+    filter(
+      !is.na(sqft), sqft > 0,
+      !is.na(last_sold_price), last_sold_price > 0,
+      !is.na(baths), baths > 0,
+      !(is.na(beds) & baths >= 2)
+    ) |>
+    mutate(
+      sold_dt = suppressWarnings(parse_date_time(
+        last_sold_date,
+        orders = c("ymd", "mdy", "dmy", "Ymd HMS", "mdy HMS")
+      )) |> as_date()
+    ) |>
+    filter(!is.na(sold_dt), year(sold_dt) %in% c(2025, 2026)) |>
+    mutate(
+      zip_clean = str_extract(zip, "\\d{5}"),
+      zip_clean = if_else(
+        is.na(zip_clean) & !is.na(zip) & str_detect(zip, "^\\d+$"),
+        str_pad(zip, width = 5, side = "left", pad = "0"),
+        zip_clean
+      )
+    ) |>
+    filter(!is.na(zip_clean))
+}
+
+zip_county_lookup <- zip_code_db |>
+  filter(!is.na(zipcode), !is.na(county)) |>
+  distinct(zipcode, .keep_all = TRUE) |>
+  select(zipcode, county)
+
+county_fees_lookup <- tibble::tribble(
+  ~county,        ~county_tax_rate, ~avg_monthly_hoa,
+  "Albany",       0.0177,           225,
+  "Allegany",     0.0292,           125,
+  "Bronx",        0.0103,           875,
+  "Broome",       0.0252,           175,
+  "Cattaraugus",  0.0264,           150,
+  "Cayuga",       0.0219,           175,
+  "Chautauqua",   0.0227,           150,
+  "Chemung",      0.0235,           175,
+  "Chenango",     0.0226,           150,
+  "Clinton",      0.0200,           175,
+  "Columbia",     0.0140,           250,
+  "Cortland",     0.0256,           150,
+  "Delaware",     0.0172,           175,
+  "Dutchess",     0.0189,           350,
+  "Erie",         0.0198,           225,
+  "Essex",        0.0147,           200,
+  "Franklin",     0.0168,           150,
+  "Fulton",       0.0206,           150,
+  "Genesee",      0.0241,           175,
+  "Greene",       0.0149,           225,
+  "Hamilton",     0.0100,           175,
+  "Herkimer",     0.0210,           150,
+  "Jefferson",    0.0154,           175,
+  "Kings",        0.0071,           910,
+  "Lewis",        0.0162,           125,
+  "Livingston",   0.0245,           175,
+  "Madison",      0.0226,           175,
+  "Monroe",       0.0263,           225,
+  "Montgomery",   0.0246,           150,
+  "Nassau",       0.0146,           625,
+  "New York",     0.0092,           1250,
+  "Niagara",      0.0219,           200,
+  "Oneida",       0.0202,           200,
+  "Onondaga",     0.0244,           225,
+  "Ontario",      0.0205,           225,
+  "Orange",       0.0219,           325,
+  "Orleans",      0.0272,           150,
+  "Oswego",       0.0240,           150,
+  "Otsego",       0.0170,           150,
+  "Putnam",       0.0212,           350,
+  "Queens",       0.0087,           830,
+  "Rensselaer",   0.0205,           200,
+  "Richmond",     0.0092,           650,
+  "Rockland",     0.0168,           500,
+  "Saratoga",     0.0140,           250,
+  "Schenectady",  0.0236,           200,
+  "Schoharie",    0.0219,           150,
+  "Schuyler",     0.0233,           150,
+  "Seneca",       0.0233,           150,
+  "St. Lawrence", 0.0233,           150,
+  "Steuben",      0.0246,           150,
+  "Suffolk",      0.0173,           625,
+  "Sullivan",     0.0200,           200,
+  "Tioga",        0.0233,           150,
+  "Tompkins",     0.0224,           250,
+  "Ulster",       0.0177,           250,
+  "Warren",       0.0147,           225,
+  "Washington",   0.0201,           150,
+  "Wayne",        0.0250,           175,
+  "Westchester",  0.0151,           600,
+  "Wyoming",      0.0230,           150,
+  "Yates",        0.0220,           175
+)
+
+cat("Cleaning raw CSV files and applying county tax/HOA rates...\n")
+
+cleaned_2025_2026 <- map_dfr(file_paths, clean_one_csv) |>
+  left_join(zip_county_lookup, by = c("zip_clean" = "zipcode")) |>
+  filter(!is.na(county)) |>
+  mutate(county = str_remove(county, "\\s+County$")) |>
+  left_join(county_fees_lookup, by = "county") |>
+  mutate(
+    county_tax_rate     = coalesce(county_tax_rate, 0.0190),
+    est_monthly_hoa     = coalesce(avg_monthly_hoa, 200),
+    est_monthly_tax     = round((last_sold_price * county_tax_rate) / 12, 2),
+    est_monthly_hoa_tax = round(est_monthly_hoa + est_monthly_tax, 2)
+  ) |>
+  select(-avg_monthly_hoa) |>
+  arrange(desc(sold_dt)) |>
+  mutate(
+    last_sold_date = paste0(month(sold_dt), "/", day(sold_dt), "/", year(sold_dt))
+  ) |>
+  select(-zip, -zip_clean, -sold_dt)
+
+stopifnot(
+  "Cleaned dataset is empty" = nrow(cleaned_2025_2026) > 0,
+  "Unmatched counties found" = length(setdiff(unique(cleaned_2025_2026$county), county_fees_lookup$county)) == 0,
+  "Invalid sqft values"      = all(!is.na(cleaned_2025_2026$sqft) & cleaned_2025_2026$sqft > 0),
+  "Invalid sale prices"      = all(!is.na(cleaned_2025_2026$last_sold_price) & cleaned_2025_2026$last_sold_price > 0),
+  "Invalid bath counts"      = all(!is.na(cleaned_2025_2026$baths) & cleaned_2025_2026$baths > 0)
+)
+
+out_dir <- file.path(dirname(csv_dir), "Processed")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+rds_path <- file.path(out_dir, "housing_2025_2026.rds")
+saveRDS(cleaned_2025_2026, rds_path, compress = FALSE)
+
+cat("Done! Cleaned", format(nrow(cleaned_2025_2026), big.mark = ","),
+    "listings across", n_distinct(cleaned_2025_2026$county), "counties.\n\n")
+
+# ------------------------------------------------------------------------------
+# 2. FINANCIAL MODEL & INTERACTIVE ALL-ROWS OUTPUT (WITH BEDS & BATHS)
+# ------------------------------------------------------------------------------
+calc_monthly_payment <- function(
+  price,
+  down_payment,
+  est_monthly_tax,
+  est_monthly_hoa,
+  annual_rate = 0.06,
+  loan_years  = 30,
+  monthly_ins = 125,
+  pmi_rate    = 0.005
+) {
+  loan_principal <- pmax(price - down_payment, 0)
+  r <- annual_rate / 12
+  n <- loan_years * 12
+
+  pi_monthly <- if (r == 0) {
+    loan_principal / n
+  } else {
+    loan_principal * (r * (1 + r)^n) / ((1 + r)^n - 1)
+  }
+
+  ltv <- ifelse(price > 0, loan_principal / price, 0)
+  pmi_monthly <- ifelse(ltv > 0.80, (loan_principal * pmi_rate) / 12, 0)
+
+  round(pi_monthly + est_monthly_tax + est_monthly_hoa + monthly_ins + pmi_monthly, 2)
+}
+
+prompt_numeric <- function(prompt_text, allow_zero = FALSE) {
+  repeat {
+    raw_val <- readline(prompt = prompt_text)
+    clean_val <- suppressWarnings(as.numeric(gsub("[$,\\s]", "", raw_val)))
+    if (!is.na(clean_val) && is.finite(clean_val) && (if (allow_zero) clean_val >= 0 else clean_val > 0)) {
+      return(clean_val)
+    }
+    cat("Invalid input. Please enter a valid dollar amount (e.g., 120000).\n")
+  }
+}
+
+run_interactive_housing_model <- function(
+  df,
+  target_counties = c("Erie", "Albany", "New York"),
+  display_labels  = c("Erie" = "Buffalo", "Albany" = "Albany", "New York" = "Manhattan"),
+  annual_rate = 0.06,
+  loan_years  = 30,
+  monthly_ins = 125,
+  pmi_rate    = 0.005
+) {
+  down_payment       <- prompt_numeric("Enter Down Payment ($): ", allow_zero = TRUE)
+  max_monthly_budget <- prompt_numeric("Enter Maximum Monthly Budget ($): ", allow_zero = FALSE)
+
+  scored <- df |>
+    filter(county %in% target_counties) |>
+    mutate(
+      est_monthly_total = calc_monthly_payment(
+        price           = last_sold_price,
+        down_payment    = down_payment,
+        est_monthly_tax = est_monthly_tax,
+        est_monthly_hoa = est_monthly_hoa,
+        annual_rate     = annual_rate,
+        loan_years      = loan_years,
+        monthly_ins     = monthly_ins,
+        pmi_rate        = pmi_rate
+      )
+    ) |>
+    filter(est_monthly_total <= max_monthly_budget) |>
+    arrange(county, desc(last_sold_price))
+
+  matched_rows <- scored |>
+    transmute(
+      county,
+      COUNTY = recode(county, !!!display_labels),
+      PRICE  = paste0(round(last_sold_price / 1000), "k"),
+      SIZE   = paste0(round(sqft), " sq ft"),
+      BEDS   = ifelse(is.na(beds), "-", as.character(beds)),
+      BATHS  = ifelse(is.na(baths), "-", as.character(baths)),
+      TYPE   = coalesce(as.character(property_type), "-")
+    )
+
+  # Keep counties with zero matches visible with the fallback message
+  missing_counties <- setdiff(target_counties, unique(matched_rows$county))
+  fallback_rows <- tibble::tibble(
+    county = missing_counties,
+    COUNTY = recode(missing_counties, !!!display_labels),
+    PRICE  = "Not possible at given budget",
+    SIZE   = "-",
+    BEDS   = "-",
+    BATHS  = "-",
+    TYPE   = "-"
+  )
+
+  result_table <- bind_rows(matched_rows, fallback_rows) |>
+    mutate(county = factor(county, levels = target_counties)) |>
+    arrange(county) |>
+    select(COUNTY, PRICE, SIZE, BEDS, BATHS, TYPE)
+
+  cat("\nInput:\n")
+  cat("Down Payment: $", format(down_payment, big.mark = ","), "\n", sep = "")
+  cat("Maximum Monthly Budget: $", format(max_monthly_budget, big.mark = ","), "\n\n", sep = "")
+  cat("Output (", nrow(result_table), " rows):\n", sep = "")
+  print(as.data.frame(result_table), row.names = FALSE, right = FALSE)
+
+  invisible(result_table)
+}
+
+run_interactive_housing_model(cleaned_2025_2026)
