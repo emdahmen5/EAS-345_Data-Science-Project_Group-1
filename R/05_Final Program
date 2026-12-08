@@ -1,30 +1,61 @@
-
 library(dplyr)
 library(stringr)
 
+rds_path <- "C:\\Users\\emdah\\OneDrive\\Documents\\Class\\EAS 345 Intro to Data Science\\Housing Project\\Processed\\housing_2025_2026.rds"
+df <- readRDS(rds_path) |>
+  mutate(county = str_trim(str_remove(county, "\\s+County$")))
+
+county_fees_lookup <- tibble::tribble(
+  ~county,        ~county_tax_rate, ~avg_monthly_hoa,
+  "Albany",       0.0177,           225,
+  "Bronx",        0.0103,           875,
+  "Broome",       0.0252,           175,
+  "Chautauqua",   0.0227,           150,
+  "Dutchess",     0.0189,           350,
+  "Erie",         0.0198,           225,
+  "Jefferson",    0.0154,           175,
+  "Kings",        0.0071,           910,
+  "Monroe",       0.0263,           225,
+  "Nassau",       0.0146,           625,
+  "New York",     0.0092,           1250,
+  "Niagara",      0.0219,           200,
+  "Oneida",       0.0202,           200,
+  "Onondaga",     0.0244,           225,
+  "Ontario",      0.0205,           225,
+  "Orange",       0.0219,           325,
+  "Queens",       0.0087,           830,
+  "Rensselaer",   0.0205,           200,
+  "Richmond",     0.0092,           650,
+  "Rockland",     0.0168,           500,
+  "Saratoga",     0.0140,           250,
+  "Suffolk",      0.0173,           625,
+  "Ulster",       0.0177,           250,
+  "Westchester",  0.0151,           600
+)
+
 calc_monthly_payment <- function(
-  price,
-  down_payment,
-  est_monthly_tax,
-  est_monthly_hoa,
-  annual_rate = 0.06,
-  loan_years  = 30,
-  monthly_ins = 125,
-  pmi_rate    = 0.005
+    price,
+    down_payment,
+    est_monthly_tax,
+    est_monthly_hoa,
+    annual_rate = 0.06,
+    loan_years  = 30,
+    monthly_ins = 125,
+    pmi_rate    = 0.005
 ) {
   loan_principal <- pmax(price - down_payment, 0)
   r <- annual_rate / 12
   n <- loan_years * 12
-
+  
   pi_monthly <- if (r == 0) {
     loan_principal / n
   } else {
     loan_principal * (r * (1 + r)^n) / ((1 + r)^n - 1)
   }
-
+  
   ltv <- ifelse(price > 0, loan_principal / price, 0)
   pmi_monthly <- ifelse(ltv > 0.80, (loan_principal * pmi_rate) / 12, 0)
-
+  
   round(pi_monthly + est_monthly_tax + est_monthly_hoa + monthly_ins + pmi_monthly, 2)
 }
 
@@ -39,21 +70,24 @@ prompt_numeric <- function(prompt_text, allow_zero = FALSE) {
   }
 }
 
-run_interactive_housing_model <- function(
-  data = df,
-  target_counties = c("Erie", "Albany", "New York"),
-  display_labels  = c("Erie" = "Buffalo", "Albany" = "Albany", "New York" = "Manhattan"),
-  annual_rate = 0.06,
-  loan_years  = 30,
-  monthly_ins = 125,
-  pmi_rate    = 0.005
+run_county_affordability <- function(
+    data = df,
+    annual_rate = 0.06,
+    loan_years  = 30,
+    monthly_ins = 125,
+    pmi_rate    = 0.005,
+    max_weird_price = 1000000
 ) {
   down_payment       <- prompt_numeric("Enter Down Payment ($): ", allow_zero = TRUE)
   max_monthly_budget <- prompt_numeric("Enter Maximum Monthly Budget ($): ", allow_zero = FALSE)
-
-  matched_rows <- data |>
-    filter(county %in% target_counties) |>
+  
+  scored <- data |>
+    select(-any_of(c("county_tax_rate", "est_monthly_tax", "est_monthly_hoa"))) |>
+    left_join(county_fees_lookup, by = "county") |>
     mutate(
+      county_tax_rate = coalesce(county_tax_rate, 0.0190),
+      est_monthly_hoa = coalesce(avg_monthly_hoa, 200),
+      est_monthly_tax = round((last_sold_price * county_tax_rate) / 12, 2),
       est_monthly_total = calc_monthly_payment(
         price           = last_sold_price,
         down_payment    = down_payment,
@@ -64,42 +98,59 @@ run_interactive_housing_model <- function(
         monthly_ins     = monthly_ins,
         pmi_rate        = pmi_rate
       )
-    ) |>
+    )
+  
+  # Check county-level match counts and drop weird single-match extreme prices
+  county_match_stats <- scored |>
     filter(est_monthly_total <= max_monthly_budget) |>
-    arrange(county, desc(last_sold_price)) |>
+    group_by(county) |>
+    summarise(
+      n_matches = n(),
+      max_price = max(last_sold_price, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+  weird_counties <- county_match_stats |>
+    filter(n_matches == 1 & max_price >= max_weird_price) |>
+    pull(county)
+  
+  valid_counties <- sort(setdiff(unique(scored$county), weird_counties))
+  
+  best_per_county <- scored |>
+    filter(county %in% valid_counties, est_monthly_total <= max_monthly_budget) |>
+    group_by(county) |>
+    slice_max(order_by = last_sold_price, n = 1, with_ties = FALSE) |>
+    ungroup() |>
     transmute(
       county,
-      COUNTY = recode(county, !!!display_labels),
-      PRICE  = paste0(round(last_sold_price / 1000), "k"),
-      SIZE   = paste0(round(sqft), " sq ft"),
-      BEDS   = ifelse(is.na(beds), "-", as.character(beds)),
-      BATHS  = ifelse(is.na(baths), "-", as.character(baths)),
-      TYPE   = coalesce(as.character(property_type), "-")
+      PRICE = paste0(round(last_sold_price / 1000), "k"),
+      SIZE  = paste0(round(sqft), " sq ft"),
+      BEDS  = ifelse(is.na(beds), "-", as.character(beds)),
+      BATHS = ifelse(is.na(baths), "-", as.character(baths)),
+      TYPE  = coalesce(as.character(property_type), "-")
     )
-
-  missing_counties <- setdiff(target_counties, unique(matched_rows$county))
-  fallback_rows <- tibble::tibble(
-    county = missing_counties,
-    COUNTY = recode(missing_counties, !!!display_labels),
-    PRICE  = "Not possible at given budget",
-    SIZE   = "-",
-    BEDS   = "-",
-    BATHS  = "-",
-    TYPE   = "-"
-  )
-
-  result_table <- bind_rows(matched_rows, fallback_rows) |>
-    mutate(county = factor(county, levels = target_counties)) |>
-    arrange(county) |>
-    select(COUNTY, PRICE, SIZE, BEDS, BATHS, TYPE)
-
+  
+  result_table <- tibble::tibble(county = valid_counties) |>
+    left_join(best_per_county, by = "county") |>
+    mutate(
+      PRICE = coalesce(PRICE, "Not possible at given budget"),
+      SIZE  = coalesce(SIZE, "-"),
+      BEDS  = coalesce(BEDS, "-"),
+      BATHS = coalesce(BATHS, "-"),
+      TYPE  = coalesce(TYPE, "-")
+    ) |>
+    select(COUNTY = county, PRICE, SIZE, BEDS, BATHS, TYPE)
+  
   cat("\nInput:\n")
-  cat("Down Payment: $", format(down_payment, big.mark = ","), "\n", sep = "")
-  cat("Maximum Monthly Budget: $", format(max_monthly_budget, big.mark = ","), "\n\n", sep = "")
-  cat("Output (", nrow(result_table), " rows):\n", sep = "")
+  cat("Down Payment: $", format(down_payment, scientific = FALSE, big.mark = ","), "\n", sep = "")
+  cat("Maximum Monthly Budget: $", format(max_monthly_budget, scientific = FALSE, big.mark = ","), "\n", sep = "")
+  if (length(weird_counties) > 0) {
+    cat("Excluded weird single-match counties: ", paste(weird_counties, collapse = ", "), "\n", sep = "")
+  }
+  cat("\nOutput:\n")
   print(as.data.frame(result_table), row.names = FALSE, right = FALSE)
-
+  
   invisible(result_table)
 }
 
-run_interactive_housing_model(df)
+run_county_affordability(df)
